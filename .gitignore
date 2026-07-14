@@ -1,0 +1,27 @@
+# Binaries and build output
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Coverage
+coverage.txt
+coverage.html
+*.coverprofile
+
+# Go workspace files (local-only)
+go.work
+go.work.sum
+
+# Environment / secrets — never commit key material
+.env
+.env.*
+*.pem
+*.key
+
+# Editor / OS noise
+.idea/
+.vscode/
+*.swp
+.DS_Store

@@ -14,17 +14,15 @@ import (
 )
 
 // =============================================================================
-// INFERRED REST PROTOCOL — CONFIRM AGAINST THE PUSHFLO SERVER.
-//
-// The docs state publishing is "POST api.pushflo.dev/api/v1/..." but do not
-// pin the exact path or body. The two functions below isolate that so you can
-// align them in one place. Current assumptions:
+// REST PROTOCOL — confirmed against the official @pushflodev/sdk v1.1.0
+// source (src/server/PushFloServer.ts, src/server/RestClient.ts).
 //
 //	POST {baseURL}/api/v1/channels/{channel}/messages
 //	Authorization: Bearer {secretKey}
 //	Content-Type: application/json
-//	body:  {"content": <any-json>, "eventType": "..."}
-//	200 :  {"id": "...", "delivered": <int>}
+//	body:  {"content": <any-json>, "eventType": "..."}  (default "message")
+//	2xx :  {"success": true, "data": {PublishResult}}
+//	4xx+:  {"error": "...", "code": "..."}
 // =============================================================================
 
 func publishPath(channel string) string {
@@ -34,6 +32,15 @@ func publishPath(channel string) string {
 type publishBody struct {
 	Content   json.RawMessage `json:"content"`
 	EventType string          `json:"eventType,omitempty"`
+}
+
+// apiEnvelope is the standard response wrapper used by the REST API.
+type apiEnvelope struct {
+	Success bool            `json:"success"`
+	Data    json.RawMessage `json:"data"`
+	// Error/Code are set on error responses.
+	Error string `json:"error"`
+	Code  string `json:"code"`
 }
 
 // PublisherOptions configures a Publisher. Only SecretKey is required.
@@ -55,8 +62,14 @@ type Publisher struct {
 
 // PublishResult is returned on a successful publish.
 type PublishResult struct {
-	ID        string `json:"id"`
-	Delivered int    `json:"delivered"`
+	ID          string `json:"id"`
+	ChannelSlug string `json:"channelSlug"`
+	EventType   string `json:"eventType"`
+	ClientID    string `json:"clientId"`
+	// Delivered is the number of subscribers the message reached.
+	Delivered int `json:"delivered"`
+	// CreatedAt is an ISO 8601 timestamp of when the message was published.
+	CreatedAt string `json:"createdAt"`
 }
 
 // PublishOption customizes a single publish call.
@@ -134,6 +147,9 @@ func (p *Publisher) PublishRaw(ctx context.Context, channel string, content json
 	for _, o := range opts {
 		o(&cfg)
 	}
+	if cfg.eventType == "" {
+		cfg.eventType = "message" // server-side default in the official SDK
+	}
 
 	body, err := json.Marshal(publishBody{Content: content, EventType: cfg.eventType})
 	if err != nil {
@@ -183,23 +199,44 @@ func (p *Publisher) doPublish(ctx context.Context, url string, body []byte) (*Pu
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
+	// Error responses carry {"error": "...", "code": "..."}.
+	apiMsg := func() string {
+		var env apiEnvelope
+		if json.Unmarshal(respBody, &env) == nil && env.Error != "" {
+			if env.Code != "" {
+				return env.Code + ": " + env.Error
+			}
+			return env.Error
+		}
+		return truncate(respBody, 200)
+	}
+
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return nil, newAuthError("publish rejected: " + resp.Status)
+		return nil, newAuthError("publish rejected: " + resp.Status + ": " + apiMsg())
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 		return nil, &NetworkError{&Error{
 			Code:      "http_error",
-			Message:   fmt.Sprintf("publish failed: %s: %s", resp.Status, truncate(respBody, 200)),
+			Message:   fmt.Sprintf("publish failed: %s: %s", resp.Status, apiMsg()),
 			Retryable: true,
 		}}
 	case resp.StatusCode >= 400:
 		return nil, &NetworkError{&Error{
 			Code:      "http_error",
-			Message:   fmt.Sprintf("publish failed: %s: %s", resp.Status, truncate(respBody, 200)),
+			Message:   fmt.Sprintf("publish failed: %s: %s", resp.Status, apiMsg()),
 			Retryable: false,
 		}}
 	}
 
+	// Success responses are wrapped: {"success": true, "data": {...}}.
+	var env apiEnvelope
+	if err := json.Unmarshal(respBody, &env); err == nil && len(env.Data) > 0 {
+		var out PublishResult
+		if err := json.Unmarshal(env.Data, &out); err == nil {
+			return &out, nil
+		}
+	}
+	// Tolerate an unwrapped body for forward compatibility.
 	var out PublishResult
 	if err := json.Unmarshal(respBody, &out); err != nil {
 		// Success status but unparseable body: the publish went through, so

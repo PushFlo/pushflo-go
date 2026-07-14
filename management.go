@@ -10,6 +10,11 @@ import (
 // ErrNotImplemented is returned by the management surface until it is built out.
 var ErrNotImplemented = errors.New("pushflo: management API not implemented yet")
 
+// DefaultConsoleURL is the PushFlo Console API base, used for channel and
+// project management (the realtime API at DefaultBaseURL only handles
+// publish/subscribe and message history).
+const DefaultConsoleURL = "https://console.pushflo.dev"
+
 // Management performs privileged channel/project/history operations using a
 // management (mgmt_) key. It is intentionally separate from Publisher so the
 // high-privilege key and its larger API surface stay out of the common publish
@@ -25,9 +30,12 @@ type Management struct {
 // ManagementOptions configures a Management client.
 type ManagementOptions struct {
 	ManagementKey string // required, "mgmt_..."
-	BaseURL       string // default DefaultBaseURL
-	Timeout       time.Duration
-	Debug         bool
+	// BaseURL defaults to DefaultConsoleURL: channel/project CRUD lives on
+	// the Console API, not the realtime API (confirmed against the official
+	// SDK's PushFloServer).
+	BaseURL string
+	Timeout time.Duration
+	Debug   bool
 }
 
 // NewManagement builds a Management client.
@@ -36,7 +44,7 @@ func NewManagement(opts ManagementOptions) (*Management, error) {
 		return nil, newAuthError("ManagementKey is required")
 	}
 	if opts.BaseURL == "" {
-		opts.BaseURL = DefaultBaseURL
+		opts.BaseURL = DefaultConsoleURL
 	}
 	return &Management{opts: opts}, nil
 }

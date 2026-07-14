@@ -24,6 +24,7 @@ type Message struct {
 	ID        string          `json:"id"`
 	Channel   string          `json:"channel"`
 	EventType string          `json:"eventType"`
+	ClientID  string          `json:"clientId"`
 	Content   json.RawMessage `json:"content"`
 	Timestamp time.Time       `json:"timestamp"`
 }

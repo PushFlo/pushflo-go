@@ -3,6 +3,7 @@ package envelope
 import (
 	"crypto/ed25519"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -213,5 +214,25 @@ func TestKeyEncodingRoundTrip(t *testing.T) {
 	spub, err := DecodeSigningPublic(EncodeSigningPublic(sk.Public))
 	if err != nil || !spub.Equal(sk.Public) {
 		t.Fatalf("signing public key round trip failed: %v", err)
+	}
+}
+
+func TestReplayCacheBoundedEviction(t *testing.T) {
+	c := NewMemoryReplayCacheWithLimit(time.Hour, 100)
+	for i := 0; i < 1000; i++ {
+		if c.CheckAndRecord("id-" + strconv.Itoa(i)) {
+			t.Fatalf("unexpected replay hit at %d", i)
+		}
+	}
+	if got := c.Len(); got > 100 {
+		t.Errorf("cache size = %d, want <= 100", got)
+	}
+	// The most recent id must still be tracked.
+	if !c.CheckAndRecord("id-999") {
+		t.Error("most recent id should be a replay hit")
+	}
+	// An evicted (oldest) id is forgotten — documented trade-off of the bound.
+	if c.CheckAndRecord("id-0") != false {
+		t.Log("id-0 unexpectedly still tracked (harmless)")
 	}
 }

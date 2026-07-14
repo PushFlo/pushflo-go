@@ -130,11 +130,12 @@ func deriveWSURL(baseURL, key string) (string, error) {
 		return "", newValidationError("unsupported BaseURL scheme: " + u.Scheme)
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + wsPath
-	if authViaQueryParam {
-		q := u.Query()
-		q.Set("key", key)
-		u.RawQuery = q.Encode()
-	}
+	// The server authenticates the upgrade via a ?token= query parameter
+	// (confirmed against the official SDK). Note that URLs can end up in
+	// proxy/server logs; the pub_ key is low-privilege and revocable.
+	q := u.Query()
+	q.Set("token", key)
+	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
 
@@ -223,7 +224,7 @@ func (c *Client) Subscribe(channel string, h SubscriptionHandlers) (*Subscriptio
 	c.mu.Unlock()
 
 	if connected && wc != nil {
-		wc.send(subscribeFrame(channel, channel))
+		wc.send(subscribeFrame(channel))
 	}
 	return sub, nil
 }
@@ -238,7 +239,7 @@ func (s *Subscription) Unsubscribe() error {
 	c.mu.Unlock()
 
 	if connected && wc != nil {
-		wc.send(unsubscribeFrame(s.channel, s.channel))
+		wc.send(unsubscribeFrame(s.channel))
 	}
 	if s.handlers.OnUnsubscribed != nil {
 		s.handlers.OnUnsubscribed()

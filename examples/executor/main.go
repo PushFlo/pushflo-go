@@ -259,6 +259,7 @@ func execute(spec RequestSpec) ResponseResult {
 			// #nosec G402 -- per-request opt-in from an authenticated, E2E-encrypted job spec;
 			// used to probe endpoints with self-signed certs. Defaults to full verification.
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: spec.InsecureSkipVerify},
+			DialContext:     guardedDialContext(),
 		},
 	}
 
@@ -283,6 +284,43 @@ func execute(spec RequestSpec) ResponseResult {
 		BodyTruncated: truncated,
 		Timing:        t,
 	}
+}
+
+// --- egress guard -------------------------------------------------------------
+//
+// The executor runs HTTP requests it receives over the control channel — an
+// SSRF surface by design. The envelope layer guarantees jobs come from the
+// holder of the signing key; this guard additionally blocks requests from
+// reaching loopback/private/link-local addresses (cloud metadata endpoints,
+// internal services) unless EXECUTOR_ALLOW_PRIVATE=1 is set. The check runs
+// on the address actually connected to (after DNS), so DNS rebinding cannot
+// bypass it.
+
+func guardedDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	allowPrivate := os.Getenv("EXECUTOR_ALLOW_PRIVATE") == "1"
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if !allowPrivate {
+			if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); ok && isPrivateIP(tcp.IP) {
+				_ = conn.Close()
+				return nil, fmt.Errorf("egress to private address %s blocked (set EXECUTOR_ALLOW_PRIVATE=1 to allow)", tcp.IP)
+			}
+		}
+		return conn, nil
+	}
+}
+
+func isPrivateIP(ip net.IP) bool {
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() ||
+		ip.IsUnspecified()
 }
 
 // --- small helpers ----------------------------------------------------------

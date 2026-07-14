@@ -19,13 +19,21 @@ Please include a proof of concept or reproduction steps where possible.
 - The `envelope` package provides end-to-end confidentiality, authenticity,
   and replay protection for payloads carried over an untrusted relay. It does
   **not** hide metadata (message sizes, timing, active channels).
-- The WebSocket/REST wire protocol in `protocol.go` / `publisher.go` is
-  reconstructed from the public PushFlo SDK's behavior and must be confirmed
-  against the real server before production use (see README).
+- The wire protocol is confirmed against the official `@pushflodev/sdk`
+  v1.1.0 source and verified against the live service by the integration
+  tests. The server authenticates WebSocket upgrades via a `?token=` query
+  parameter — URLs can land in proxy/server logs, so treat any logged `pub_`
+  key as revocable and rotate on suspicion of a leak.
+- `MemoryReplayCache` is strictly memory-bounded (oldest ids evicted at the
+  cap). Under a sustained flood of unique, validly signed messages the
+  effective replay window shrinks below the TTL; size the limit for your
+  peak rate x TTL or back the `ReplayCache` interface with a shared store.
 - `examples/` are reference programs, not hardened production code. In
   particular, `examples/executor` executes HTTP requests received over its
-  control channel by design; deploy it only with the envelope layer enabled
-  and network egress restricted appropriately.
+  control channel by design; the envelope layer authenticates jobs, and
+  egress to loopback/private/link-local addresses is blocked by default
+  (`EXECUTOR_ALLOW_PRIVATE=1` opts out). Still deploy it with network egress
+  restricted appropriately.
 
 ## Key handling
 

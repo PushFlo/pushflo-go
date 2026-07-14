@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,7 +23,8 @@ func TestPublishRawSuccess(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		gotCT = r.Header.Get("Content-Type")
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
-		_ = json.NewEncoder(w).Encode(PublishResult{ID: "m1", Delivered: 3})
+		// Real server responses are wrapped: {"success": true, "data": {...}}.
+		_, _ = w.Write([]byte(`{"success":true,"data":{"id":"m1","channelSlug":"orders","eventType":"order.created","delivered":3,"createdAt":"2026-07-14T00:00:00Z"}}`))
 	}))
 	defer srv.Close()
 
@@ -47,8 +49,42 @@ func TestPublishRawSuccess(t *testing.T) {
 	if gotBody.EventType != "order.created" {
 		t.Errorf("eventType = %q", gotBody.EventType)
 	}
-	if res.ID != "m1" || res.Delivered != 3 {
+	if res.ID != "m1" || res.Delivered != 3 || res.ChannelSlug != "orders" {
 		t.Errorf("result = %+v", res)
+	}
+}
+
+func TestPublishDefaultsEventType(t *testing.T) {
+	var gotBody publishBody
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_, _ = w.Write([]byte(`{"success":true,"data":{"id":"m1"}}`))
+	}))
+	defer srv.Close()
+
+	p, _ := NewPublisher(PublisherOptions{SecretKey: "sec_x", BaseURL: srv.URL})
+	if _, err := p.Publish(context.Background(), "orders", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBody.EventType != "message" {
+		t.Errorf("default eventType = %q, want %q", gotBody.EventType, "message")
+	}
+}
+
+func TestPublishErrorBodySurfaced(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"channel not found","code":"NOT_FOUND"}`))
+	}))
+	defer srv.Close()
+
+	p, _ := NewPublisher(PublisherOptions{SecretKey: "sec_x", BaseURL: srv.URL})
+	_, err := p.Publish(context.Background(), "orders", map[string]any{})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "NOT_FOUND") || !strings.Contains(err.Error(), "channel not found") {
+		t.Errorf("error should carry the API code and message, got %q", err.Error())
 	}
 }
 

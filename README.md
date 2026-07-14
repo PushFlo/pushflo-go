@@ -16,10 +16,10 @@ This first pass ships two things:
   a recipient's key and signs it, so PushFlo (or any pub/sub relay) only ever
   moves ciphertext it cannot read, forge, or replay.
 
-> Status: v0. The client's WebSocket **wire frames are inferred** from the
-> public SDK behavior and isolated in `protocol.go` — confirm them against the
-> PushFlo server before relying on them (details below). The envelope package is
-> complete and unit-tested.
+> Status: v0. The wire protocol (WebSocket frames, auth, heartbeat, REST
+> publish) is **confirmed against the official `@pushflodev/sdk` v1.1.0 source
+> and verified against the live service** by the integration test suite. The
+> public API may still evolve before v1.
 
 ## Install
 
@@ -156,14 +156,16 @@ pub.PublishSealed(ctx, "results-executor-1", resultSealer, result, envelope.Meta
 
 The publisher retries retryable failures (network errors, 429, 5xx) with
 jittered backoff; 4xx is returned immediately, and 401/403 become an
-`AuthenticationError`. The REST endpoint/body are **inferred** and isolated at
-the top of `publisher.go` — confirm them like the WebSocket frames.
+`AuthenticationError`. API error bodies (`{"error", "code"}`) are surfaced in
+the error message, and the `PublishResult` carries the full server response
+(id, channel, event type, publisher client id, delivered count, timestamp).
 
-Privileged channel/project/history operations use a `mgmt_` key and live in a
-separate `Management` type (`management.go`), deliberately kept out of the
-publish path. It is currently a **stub** returning `ErrNotImplemented`: the
-method set and privilege boundary exist, but the REST calls are TODO until
-something needs to drive them programmatically.
+Privileged channel/project operations use a `mgmt_` key against the Console
+API (`console.pushflo.dev`) and live in a separate `Management` type
+(`management.go`), deliberately kept out of the publish path. It is currently
+a **stub** returning `ErrNotImplemented`: the method set and privilege
+boundary exist, but the REST calls are TODO until something needs to drive
+them programmatically.
 
 ## Reference executor
 
@@ -171,8 +173,10 @@ something needs to drive them programmatically.
 run the HTTP request(s) locally with full timing capture (DNS/connect/TLS/TTFB
 via `httptrace`), redirects **not** auto-followed, per-request TLS-verify and
 timeout controls, structured error classification (`dns`/`connect`/`tls`/
-`timeout`/`http`), and a size-capped base64 body. Wire the result back to your
-cloud where the `TODO` marks it.
+`timeout`/`http`), and a size-capped base64 body. Egress to loopback, private,
+and link-local addresses is **blocked by default** (checked after DNS
+resolution, so rebinding can't bypass it); set `EXECUTOR_ALLOW_PRIVATE=1` to
+probe internal targets deliberately.
 
 ```bash
 go run ./examples/keygen                 # print key material
@@ -182,21 +186,35 @@ RECIPIENT_PUBLIC=... RECIPIENT_PRIVATE=... SIGNER_PUBLIC=... \
   go run ./examples/executor
 ```
 
-## Confirm the wire protocol
+## Wire protocol
 
-`protocol.go` reconstructs the WebSocket frames from the public SDK's behavior.
-Before production, confirm three things against the server and adjust that one
-file:
+The protocol lives isolated in `protocol.go` (WebSocket) and the top of
+`publisher.go` (REST) and is confirmed against the official
+`@pushflodev/sdk` v1.1.0 source:
 
-1. **Auth** — publish key via URL query param (`?key=`, current default),
-   `Authorization` header, or a first `auth` frame. Toggle `authViaQueryParam`.
-2. **Frame shape** — the `type` discriminator values and field names in
-   `outboundFrame` / `inboundFrame`.
-3. **Heartbeat** — whether the server expects an app-level `ping` frame or just
-   relies on WebSocket protocol pings (gorilla answers those automatically).
+- **Auth** — the API key travels as a `?token=` query parameter on the
+  WebSocket upgrade URL, and as `Authorization: Bearer` for REST. Note that
+  URLs can end up in proxy/server logs; `pub_` keys are low-privilege and
+  revocable, but rotate them if a log leak is suspected.
+- **Connect** — the client only counts as connected after the server's
+  `connected` frame (which carries the client id), not on socket open.
+- **Heartbeat** — an app-level `{"type":"ping"}` every interval, answered by
+  `{"type":"pong"}`. A connection silent for 2x the interval is treated as
+  dead and torn down (triggering auto-reconnect), so half-open TCP
+  connections are detected promptly.
 
-Everything else in the SDK is written against the public `Message` type and does
-not change when you align these frames.
+### Integration tests
+
+Unit tests run hermetically. To additionally verify against the live service:
+
+```bash
+PUSHFLO_PUBLISH_KEY=pub_... PUSHFLO_SECRET_KEY=sec_... \
+  go test -run Integration -v .
+```
+
+They cover connect/auth, invalid-key rejection, a publish→subscribe round
+trip, and a sealed end-to-end envelope through the real relay
+(`PUSHFLO_TEST_CHANNEL` overrides the default `go-sdk-integration` channel).
 
 ## Security
 

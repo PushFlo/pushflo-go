@@ -47,8 +47,8 @@ func TestDeriveWSURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// authViaQueryParam is true by default in protocol.go.
-	want := "wss://api.pushflo.dev/ws?key=pub_abc"
+	// The server authenticates via the ?token= query parameter.
+	want := "wss://api.pushflo.dev/ws?token=pub_abc"
 	if u != want {
 		t.Errorf("deriveWSURL = %q, want %q", u, want)
 	}
